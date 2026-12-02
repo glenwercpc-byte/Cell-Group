@@ -1,7 +1,7 @@
 // 시카고 언약 장로교회 샘터 조직표 v4
 const API_URL='https://script.google.com/macros/s/AKfycbyTh4Bhr0yqbOo8VIkSZC561pRXiMfaI3CS9csdYOD7fsY5X3Irb_bGcMxXG36pwC8_GA/exec';
 const ATT_KEY='samter_att';
-let allData={},currentYear='2026',state=[],attData={},memberNames=[],membersFull=[];
+let allData={},currentYear='2026',state=[],attData={},memberNames=[],membersFull=[],termMap={};
 let nextSid=500,pendingYear=null,selMode=null;
 const dirtySet=new Set();
 const BASE_2026=[];  // 샘플 데이터 제거 — Sheets에서 로드
@@ -116,11 +116,29 @@ async function loadMembersFull(){
     const res=await apiCall({action:'getMembersFull',sheetId:MEMBER_SHEET_ID});
     if(res&&res.members&&res.members.length>0){
       membersFull=res.members;
+      buildTermMap();
       console.log('교인 전체정보 캐시: '+membersFull.length+'명');
     }
   }catch(e){
     console.log('교인 전체정보 로드 실패:', e.message);
   }
+}
+
+// 해지자 처리: terminationDate / terminationReason 이 있으면 해지
+function buildTermMap(){
+  termMap={};
+  membersFull.forEach(m=>{
+    const d=(m.terminationDate||'').trim(),r=(m.terminationReason||'').trim();
+    if(d||r)termMap[m.name]={date:d,reason:r};
+  });
+}
+// 해지 달 '다음 달'부터 제외. 해지일 없이 사유만 있으면 항상 제외
+function isActiveMember(name,year,mon){
+  const t=termMap[name];
+  if(!t)return true;
+  const m=String(t.date||'').match(/(\d{4})\D+(\d{1,2})/);
+  if(!m)return false;
+  return (Number(year)*12+Number(mon))<=(Number(m[1])*12+Number(m[2]));
 }
 
 // 자동완성 드롭다운
@@ -520,7 +538,7 @@ function updateStat(){const d=state.length,s=state.reduce((a,ds)=>a+ds.samters.l
 
 function getSamterByNum(n){for(const d of state){const s=d.samters.find(s=>s.num===String(n));if(s)return s;}return null;}
 function getDistrictChief(n){for(const d of state){if(d.samters.find(s=>s.num===String(n)))return d.samters[0]?.keeper||'-';}return '-';}
-function getMemberList(n){const s=getSamterByNum(n);if(!s)return[];const m=s.rows.flat().filter(Boolean);return(s.keeper&&!m.includes(s.keeper))?[s.keeper,...m]:m;}
+function getMemberList(n,mon){const s=getSamterByNum(n);if(!s)return[];const m=s.rows.flat().filter(Boolean);const all=(s.keeper&&!m.includes(s.keeper))?[s.keeper,...m]:m;return mon?all.filter(x=>isActiveMember(x,currentYear,mon)):all;}
 function buildSamterOptions(){return'<option value="">-- 샘터 선택 --</option>'+state.flatMap(d=>d.samters.map(s=>'<option value="'+s.num+'">'+s.num+'샘터 ('+s.keeper+')</option>')).join('');}
 
 function toggleExport(){
@@ -801,7 +819,7 @@ function toggleAtt(btn){
 function renderMonthlyForm(){
   const sNum=document.getElementById('mr-samter')?.value,mon=document.getElementById('mr-month')?.value,body=document.getElementById('monthly-form-body');
   if(!sNum||!body)return;
-  const members=getMemberList(sNum),samter=getSamterByNum(sNum);
+  const members=getMemberList(sNum,mon),samter=getSamterByNum(sNum);
   if(!members.length){body.innerHTML='<p style="color:#888">조원이 없습니다.</p>';return;}
 
   if(!attData[currentYear]) attData[currentYear]={};
@@ -961,7 +979,7 @@ function renderMonthlyAll(){
   state.forEach(dist => {
     let distHtml = '';
     dist.samters.forEach(s => {
-      const members = getMemberList(s.num);
+      const members = getMemberList(s.num, mon);
       if(!members.length) return;
 
       // 해당 월에 저장 기록이 한번도 없으면 미제출로 표시 (로딩 스킵)
@@ -1125,8 +1143,9 @@ async function renderAddressBookFor(code,label){
       const res=await apiCall({action:'getMembersFull',sheetId:MEMBER_SHEET_ID});
       members=res?.members||[];
       membersFull=members; // 캐시에 저장
+      buildTermMap();
     }
-    const list=members.filter(m=>m.cellGroup===code);
+    const list=members.filter(m=>m.cellGroup===code&&!(m.terminationDate||m.terminationReason));
 
     loadingEl.style.display='none';
     cardsEl.style.display='block';
@@ -1222,12 +1241,12 @@ function renderYearlyTable(){
   mL.forEach(m=>{html+='<th style="padding:7px 4px;border:1px solid rgba(255,255,255,.2);text-align:center;min-width:40px">'+m+'</th>';});
   html+='<th style="padding:7px 4px;border:1px solid rgba(255,255,255,.2);text-align:center;min-width:55px">출석달수<br><span style="font-size:.65rem;opacity:.8">('+enteredMonths+'개월중)</span></th><th style="padding:7px 4px;border:1px solid rgba(255,255,255,.2);text-align:center;min-width:44px">출석률</th></tr></thead><tbody>';
   members.forEach((name,idx)=>{
-    let attM=0,cells='';for(let m=1;m<=12;m++){const rec=attData[currentYear]?.[sNum]?.[m]||attData[currentYear]?.[sNum]?.[String(m)];if(!rec){cells+='<td style="border:1px solid #ddd;text-align:center;color:#ccc">-</td>';continue;}const v=rec[name]||'';if(v==='O')attM++;const col=v==='O'?'#2d6a4f':v==='X'?'#c0392b':'#888';cells+='<td style="border:1px solid #ddd;text-align:center;color:'+col+';font-weight:'+(v?'700':'400')+'">'+(v||'·')+'</td>';}
-    const rate=enteredMonths>0?Math.round(attM/enteredMonths*100):0,rc=rate>=80?'#2d6a4f':rate>=50?'#856404':'#c0392b';
-    html+='<tr style="background:'+(idx%2?'#f9fafc':'#fff')+'"><td style="border:1px solid #ddd;padding:5px 6px;text-align:center">'+(idx+1)+'</td><td style="border:1px solid #ddd;padding:5px 8px">'+name+'</td>'+cells+'<td style="border:1px solid #ddd;padding:5px 4px;text-align:center;font-weight:700;color:#1a2744">'+attM+'/'+enteredMonths+'</td><td style="border:1px solid #ddd;padding:5px 4px;text-align:center;font-weight:700;color:'+rc+'">'+rate+'%</td></tr>';
+    let attM=0,cells='',myMonths=0;for(let m=1;m<=12;m++){const rec=attData[currentYear]?.[sNum]?.[m]||attData[currentYear]?.[sNum]?.[String(m)];if(rec&&isActiveMember(name,currentYear,m)===false){cells+='<td style="border:1px solid #ddd;text-align:center;color:#bbb;font-size:.65rem">해지</td>';continue;}if(rec)myMonths++;if(!rec){cells+='<td style="border:1px solid #ddd;text-align:center;color:#ccc">-</td>';continue;}const v=rec[name]||'';if(v==='O')attM++;const col=v==='O'?'#2d6a4f':v==='X'?'#c0392b':'#888';cells+='<td style="border:1px solid #ddd;text-align:center;color:'+col+';font-weight:'+(v?'700':'400')+'">'+(v||'·')+'</td>';}
+    const rate=myMonths>0?Math.round(attM/myMonths*100):0,rc=rate>=80?'#2d6a4f':rate>=50?'#856404':'#c0392b';
+    html+='<tr style="background:'+(idx%2?'#f9fafc':'#fff')+'"><td style="border:1px solid #ddd;padding:5px 6px;text-align:center">'+(idx+1)+'</td><td style="border:1px solid #ddd;padding:5px 8px">'+name+'</td>'+cells+'<td style="border:1px solid #ddd;padding:5px 4px;text-align:center;font-weight:700;color:#1a2744">'+attM+'/'+myMonths+'</td><td style="border:1px solid #ddd;padding:5px 4px;text-align:center;font-weight:700;color:'+rc+'">'+rate+'%</td></tr>';
   });
   html+='<tr style="background:#e8edf7;font-weight:700"><td colspan="2" style="border:1px solid #ddd;padding:5px 6px;text-align:center">월별 참석수</td>';
-  for(let m=1;m<=12;m++){const rec=attData[currentYear]?.[sNum]?.[m]||attData[currentYear]?.[sNum]?.[String(m)];if(!rec){html+='<td style="border:1px solid #ddd;text-align:center;color:#bbb">-</td>';continue;}html+='<td style="border:1px solid #ddd;text-align:center">'+members.filter(n=>rec[n]==='O').length+'</td>';}
+  for(let m=1;m<=12;m++){const rec=attData[currentYear]?.[sNum]?.[m]||attData[currentYear]?.[sNum]?.[String(m)];if(!rec){html+='<td style="border:1px solid #ddd;text-align:center;color:#bbb">-</td>';continue;}html+='<td style="border:1px solid #ddd;text-align:center">'+members.filter(n=>rec[n]==='O'&&isActiveMember(n,currentYear,m)).length+'</td>';}
   html+='<td colspan="2" style="border:1px solid #ddd"></td></tr></tbody></table>';body.innerHTML=html;
 }
 function printYearlyReport(){
